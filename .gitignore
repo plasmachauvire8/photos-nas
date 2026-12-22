@@ -1,0 +1,20 @@
+.gradle/
+build/
+/local.properties
+.idea/
+*.iml
+.kotlin/
+/captures
+*.keystore
+*.jks
+keystore.properties
+
+# API : environnement local, journaux de test
+api/fastapi/.env
+api/fastapi/journal/
+api/fastapi/venv/
+api/fastapi/vision/
+# worker GPU du PC : clé du worker
+tools/vision_worker.env
+__pycache__/
+tools/vision_worker.log*

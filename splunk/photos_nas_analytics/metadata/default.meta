@@ -1,0 +1,15 @@
+##
+## Permissions par défaut : lisible par tous, modifiable par admin/power. Macros exportées : utilisables depuis
+## la barre de recherche globale.
+##
+
+[]
+access = read : [ * ], write : [ admin, power ]
+export = system
+
+[views]
+access = read : [ * ], write : [ admin, power ]
+
+[macros]
+access = read : [ * ], write : [ admin, power ]
+export = system

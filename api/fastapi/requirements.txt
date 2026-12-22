@@ -1,0 +1,5 @@
+# Serveur auto-hébergé facultatif de Photos NAS (journal + file d'analyse IA) : uvicorn main:app
+fastapi
+uvicorn[standard]
+pydantic>=2
+python-dotenv

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nuage + coche, centré dans la zone sûre 66dp de l'icône adaptative -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M74,50.5C72.6,43.4 66.4,38 58.9,38C53,38 47.8,41.4 45.3,46.3C39,47 34,52.3 34,58.8C34,65.7 39.6,71.3 46.5,71.3L73.6,71.3C79.4,71.3 84,66.6 84,60.9C84,55.4 79.7,50.9 74,50.5Z" />
+    <path android:fillColor="#FF1E88E5"
+        android:pathData="M54.5,65.5L46.5,57.5L49.4,54.6L54.5,59.7L66.6,47.6L69.5,50.5Z" />
+</vector>

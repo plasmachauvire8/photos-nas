@@ -1,0 +1,4 @@
+<nav search_view="search" color="#3B6EA5">
+  <view name="photos_nas_ia" default="true" />
+  <view name="search" />
+</nav>

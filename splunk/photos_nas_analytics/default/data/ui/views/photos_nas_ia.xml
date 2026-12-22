@@ -1,0 +1,294 @@
+<form version="1.1" theme="dark">
+  <label>Photos NAS — Analyse IA</label>
+  <description>Description des photos par l'IA. Serveur auto-hébergé : sélection dans l'appli → API (file) → worker GPU → description, catégorie, mots-clés ; fournisseur direct (Gemini, Claude, OpenAI…) : événements vision_done du téléphone. Événements API : origin=api ; événements téléphone : journal (webhook, si activé).</description>
+
+  <fieldset submitButton="false" autoRun="true">
+    <input type="time" token="tps">
+      <label>Période</label>
+      <default>
+        <earliest>-7d@d</earliest>
+        <latest>now</latest>
+      </default>
+    </input>
+    <input type="dropdown" token="modele" searchWhenChanged="true">
+      <label>Modèle</label>
+      <choice value="*">Tous</choice>
+      <fieldForLabel>model</fieldForLabel>
+      <fieldForValue>model</fieldForValue>
+      <search>
+        <query>`photos_nas_vision_api` event=vision_done | stats count by model</query>
+        <earliest>-90d@d</earliest>
+        <latest>now</latest>
+      </search>
+      <default>*</default>
+    </input>
+  </fieldset>
+
+  <!-- ============================================================ chiffres clés -->
+  <row>
+    <panel>
+      <title>Photos décrites</title>
+      <single>
+        <search>
+          <query>`photos_nas_vision_api` event=vision_done model="$modele$" | stats count</query>
+          <earliest>$tps.earliest$</earliest>
+          <latest>$tps.latest$</latest>
+        </search>
+        <option name="underLabel">sur la période</option>
+        <option name="rangeColors">["0x3B6EA5","0x3B6EA5"]</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+    <panel>
+      <title>Analyse (GPU)</title>
+      <single>
+        <search>
+          <query>`photos_nas_vision_api` event=vision_done model="$modele$" | stats avg(duration_ms) as ms | eval s=round(ms/1000, 1) | fields s</query>
+          <earliest>$tps.earliest$</earliest>
+          <latest>$tps.latest$</latest>
+        </search>
+        <option name="unit">s / photo</option>
+        <option name="underLabel">temps moyen côté worker</option>
+        <option name="rangeValues">[5,15]</option>
+        <option name="rangeColors">["0x53A051","0xF8BE34","0xDC4E41"]</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+    <panel>
+      <title>Attente avant description</title>
+      <single>
+        <search>
+          <query>`photos_nas_vision_api` event=vision_done model="$modele$" | stats median(wait_s) as w | eval min=round(w/60, 1) | fields min</query>
+          <earliest>$tps.earliest$</earliest>
+          <latest>$tps.latest$</latest>
+        </search>
+        <option name="unit">min</option>
+        <option name="underLabel">médiane (worker arrêté = attente longue)</option>
+        <option name="rangeValues">[10,240]</option>
+        <option name="rangeColors">["0x53A051","0xF8BE34","0xDC4E41"]</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+    <panel>
+      <title>Abandons</title>
+      <single>
+        <search>
+          <query>`photos_nas_vision_api` event=vision_failed final=true | stats count</query>
+          <earliest>$tps.earliest$</earliest>
+          <latest>$tps.latest$</latest>
+        </search>
+        <option name="underLabel">photos en échec après 3 essais</option>
+        <option name="rangeValues">[0,5]</option>
+        <option name="rangeColors">["0x53A051","0xF8BE34","0xDC4E41"]</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+    <panel>
+      <title>Dernière description</title>
+      <single>
+        <search>
+          <query>`photos_nas_vision_api` event=vision_done | stats max(_time) as t | eval il_y_a=if(isnull(t), "jamais", tostring(round((now()-t)/3600, 1)) . " h") | fields il_y_a</query>
+          <earliest>-90d@d</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="underLabel">dernier passage du worker</option>
+      </single>
+    </panel>
+  </row>
+
+  <!-- ============================================================ débit de la file -->
+  <row>
+    <panel>
+      <title>File d'analyse : entrées et sorties</title>
+      <description>Mises en file (sélection dans l'appli) contre photos décrites. Un écart qui se creuse = worker arrêté.</description>
+      <chart>
+        <search>
+          <query>`photos_nas_vision_api` event IN (vision_queued, vision_done, vision_failed)
+| eval serie=case(event="vision_queued", "Mises en file", event="vision_done", "Décrites", event="vision_failed" AND final="true", "Abandons", true(), "Échecs (réessayés)")
+| timechart count by serie</query>
+          <earliest>$tps.earliest$</earliest>
+          <latest>$tps.latest$</latest>
+        </search>
+        <option name="charting.chart">column</option>
+        <option name="charting.chart.stackMode">default</option>
+        <option name="charting.fieldColors">{"Mises en file":"0x7EA6D1","Décrites":"0x53A051","Échecs (réessayés)":"0xF8BE34","Abandons":"0xDC4E41"}</option>
+        <option name="charting.legend.placement">bottom</option>
+      </chart>
+    </panel>
+    <panel>
+      <title>File en attente sur le serveur</title>
+      <description>Photos en attente au moment de chaque mise en file.</description>
+      <chart>
+        <search>
+          <query>`photos_nas_vision_api` event=vision_queued | timechart max(pending) as "En attente"</query>
+          <earliest>$tps.earliest$</earliest>
+          <latest>$tps.latest$</latest>
+        </search>
+        <option name="charting.chart">area</option>
+        <option name="charting.legend.placement">none</option>
+      </chart>
+    </panel>
+  </row>
+
+  <!-- ============================================================ contenu des photos -->
+  <row>
+    <panel>
+      <title>Catégories</title>
+      <chart>
+        <search>
+          <query>`photos_nas_vision_api` event=vision_done model="$modele$" | stats count by categorie | sort -count</query>
+          <earliest>$tps.earliest$</earliest>
+          <latest>$tps.latest$</latest>
+        </search>
+        <option name="charting.chart">pie</option>
+        <option name="charting.chart.showPercent">true</option>
+      </chart>
+    </panel>
+    <panel>
+      <title>Mots-clés les plus fréquents</title>
+      <chart>
+        <search>
+          <query>`photos_nas_vision_api` event=vision_done model="$modele$"
+| eval tag=split(tags, ", ") | mvexpand tag | where tag!=""
+| stats count by tag | sort -count | head 25</query>
+          <earliest>$tps.earliest$</earliest>
+          <latest>$tps.latest$</latest>
+        </search>
+        <option name="charting.chart">bar</option>
+        <option name="charting.legend.placement">none</option>
+        <option name="charting.axisTitleX.visibility">collapsed</option>
+        <option name="charting.axisTitleY.visibility">collapsed</option>
+      </chart>
+    </panel>
+    <panel>
+      <title>Qualité des réponses</title>
+      <description>Mots-clés par photo et part des photos où du texte a été lu.</description>
+      <table>
+        <search>
+          <query>`photos_nas_vision_api` event=vision_done model="$modele$"
+| stats count as "Photos" avg(n_tags) as tags count(eval(has_text="true")) as avec_texte avg(attempts) as essais by model
+| eval "Mots-clés / photo"=round(tags, 1), "Avec texte"=round(100*avec_texte/Photos, 0) . " %", "Essais / photo"=round(essais, 2)
+| rename model as "Modèle" | fields "Modèle" "Photos" "Mots-clés / photo" "Avec texte" "Essais / photo"</query>
+          <earliest>$tps.earliest$</earliest>
+          <latest>$tps.latest$</latest>
+        </search>
+      </table>
+    </panel>
+  </row>
+
+  <!-- ============================================================ performances du worker -->
+  <row>
+    <panel>
+      <title>Temps d'analyse par photo (s)</title>
+      <chart>
+        <search>
+          <query>`photos_nas_vision_api` event=vision_done model="$modele$"
+| eval s=duration_ms/1000 | timechart avg(s) as Moyenne p90(s) as "90e centile"</query>
+          <earliest>$tps.earliest$</earliest>
+          <latest>$tps.latest$</latest>
+        </search>
+        <option name="charting.chart">line</option>
+        <option name="charting.legend.placement">bottom</option>
+      </chart>
+    </panel>
+    <panel>
+      <title>Attente dans la file (min)</title>
+      <chart>
+        <search>
+          <query>`photos_nas_vision_api` event=vision_done model="$modele$"
+| eval min=wait_s/60 | timechart median(min) as "Médiane" p90(min) as "90e centile"</query>
+          <earliest>$tps.earliest$</earliest>
+          <latest>$tps.latest$</latest>
+        </search>
+        <option name="charting.chart">line</option>
+        <option name="charting.legend.placement">bottom</option>
+      </chart>
+    </panel>
+  </row>
+
+  <!-- ============================================================ recherches dans l'appli -->
+  <row>
+    <panel>
+      <title>Recherches dans l'appli</title>
+      <description>Saisies posées (2 s sans frappe). « Sans résultat » : mots que ni le nom, ni le dossier, ni la description ne contiennent.</description>
+      <table>
+        <search>
+          <query>`photos_nas` event=search
+| eval query=lower(query)
+| stats count as "Recherches" avg(results) as moy count(eval(results=0)) as vides latest(_time) as derniere by query
+| eval "Résultats (moy.)"=round(moy, 0), "Sans résultat"=vides, "Dernière"=strftime(derniere, "%d/%m %H:%M")
+| sort -"Recherches" | head 30
+| rename query as "Recherche" | fields "Recherche" "Recherches" "Résultats (moy.)" "Sans résultat" "Dernière"</query>
+          <earliest>$tps.earliest$</earliest>
+          <latest>$tps.latest$</latest>
+        </search>
+        <option name="count">15</option>
+      </table>
+    </panel>
+    <panel>
+      <title>Recherches sans résultat</title>
+      <single>
+        <search>
+          <query>`photos_nas` event=search | stats count(eval(results=0)) as vides count as total | eval pct=if(total=0, 0, round(100*vides/total, 0)) | fields pct</query>
+          <earliest>$tps.earliest$</earliest>
+          <latest>$tps.latest$</latest>
+        </search>
+        <option name="unit">%</option>
+        <option name="rangeValues">[20,50]</option>
+        <option name="rangeColors">["0x53A051","0xF8BE34","0xDC4E41"]</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+  </row>
+
+  <!-- ============================================================ côté téléphone -->
+  <row>
+    <panel>
+      <title>Envois depuis le téléphone</title>
+      <description>Image réduite (≤ 1024 px) prise sur le téléphone, ou miniature du NAS pour une photo qui n'y est plus.</description>
+      <table>
+        <search>
+          <query>`photos_nas_vision_app` event=vision_send_ok
+| stats count as "Envoyées" avg(bytes) as o avg(duration_ms) as ms by image_from
+| eval "Taille moy."=round(o/1024, 0) . " Ko", "Préparation + envoi"=round(ms/1000, 1) . " s"
+| rename image_from as "Origine de l'image" | fields "Origine de l'image" "Envoyées" "Taille moy." "Préparation + envoi"</query>
+          <earliest>$tps.earliest$</earliest>
+          <latest>$tps.latest$</latest>
+        </search>
+      </table>
+    </panel>
+    <panel>
+      <title>Erreurs</title>
+      <description>Téléphone (envoi refusé, réseau, API) et worker (Ollama).</description>
+      <table>
+        <search>
+          <query>`photos_nas` (event=vision_send_error OR (origin=api event=vision_failed))
+| eval cote=if(origin="api", "Worker", "Téléphone"), err=coalesce(error, "HTTP " . code)
+| stats count as "Nombre" latest(_time) as t latest(name) as "Exemple" by cote err
+| eval "Dernière"=strftime(t, "%d/%m %H:%M") | sort -"Nombre"
+| rename cote as "Côté" err as "Erreur" | fields "Côté" "Erreur" "Nombre" "Exemple" "Dernière"</query>
+          <earliest>$tps.earliest$</earliest>
+          <latest>$tps.latest$</latest>
+        </search>
+        <option name="count">10</option>
+      </table>
+    </panel>
+  </row>
+
+  <row>
+    <panel>
+      <title>Dernières photos décrites</title>
+      <table>
+        <search>
+          <query>`photos_nas_vision_api` event=vision_done model="$modele$"
+| eval "Analyse"=round(duration_ms/1000, 1) . " s", "Attente"=round(wait_s/60, 0) . " min"
+| table _time name categorie tags "Analyse" "Attente" model worker
+| rename name as "Photo" categorie as "Catégorie" tags as "Mots-clés" model as "Modèle" worker as "Worker"</query>
+          <earliest>$tps.earliest$</earliest>
+          <latest>$tps.latest$</latest>
+        </search>
+        <option name="count">15</option>
+      </table>
+    </panel>
+  </row>
+</form>

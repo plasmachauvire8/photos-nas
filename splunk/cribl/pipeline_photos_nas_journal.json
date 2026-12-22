@@ -1,0 +1,115 @@
+{
+  "id": "photos_nas_journal",
+  "conf": {
+    "asyncFuncTimeout": 1000,
+    "output": "default",
+    "streamtags": [
+      "photos_nas",
+      "appli"
+    ],
+    "description": "Journal de diagnostic de l'appli Android Photos NAS : NDJSON ecrit par l'API FastAPI -> Splunk.",
+    "groups": {
+      "parse": {
+        "name": "1. Parsing",
+        "disabled": false
+      },
+      "route": {
+        "name": "2. Routage & horodatage",
+        "disabled": false
+      },
+      "hygiene": {
+        "name": "3. Hygiene",
+        "disabled": false
+      }
+    },
+    "functions": [
+      {
+        "id": "serde",
+        "filter": "true",
+        "disabled": false,
+        "groupId": "parse",
+        "description": "Chaque ligne du NDJSON est un objet JSON plat : on l'eclate en champs.",
+        "conf": {
+          "mode": "extract",
+          "type": "json",
+          "srcField": "_raw",
+          "cleanFields": false
+        }
+      },
+      {
+        "id": "eval",
+        "filter": "true",
+        "disabled": false,
+        "groupId": "route",
+        "description": "_time = heure de l'evenement sur le telephone (deja arbitree par l'API) : un telephone hors ligne renvoie son journal au passage suivant, sans ca le rattrapage s'ecraserait sur l'heure de lecture du fichier.",
+        "conf": {
+          "add": [
+            {
+              "name": "_time",
+              "value": "time ? Math.floor(Date.parse(time) / 1000) : _time"
+            },
+            {
+              "name": "index",
+              "value": "'main'"
+            },
+            {
+              "name": "source",
+              "value": "'photos_nas:api'"
+            },
+            {
+              "name": "sourcetype",
+              "value": "'photos_nas:api:journal'"
+            }
+          ]
+        }
+      },
+      {
+        "id": "drop",
+        "filter": "event == null || event == ''",
+        "disabled": false,
+        "groupId": "hygiene",
+        "description": "Ligne sans nom d'evenement = ligne tronquee (ecriture interrompue) : inexploitable.",
+        "conf": {}
+      },
+      {
+        "id": "serialize",
+        "filter": "true",
+        "disabled": false,
+        "groupId": "hygiene",
+        "description": "Re-serialise _raw en JSON apres les evals : Splunk indexe le JSON nettoye et auto-extrait les champs (KV_MODE=json).",
+        "conf": {
+          "type": "json",
+          "dstField": "_raw",
+          "fields": [
+            "!_*",
+            "!index",
+            "!source",
+            "!sourcetype",
+            "!host",
+            "*"
+          ]
+        }
+      },
+      {
+        "id": "eval",
+        "filter": "true",
+        "disabled": false,
+        "groupId": "hygiene",
+        "description": "N'expedie que _raw (+ metadonnees) : tout champ laisse sur l'evenement part vers Splunk comme champ INDEXE, qui s'ajoute a l'extraction KV_MODE=json du meme _raw -> chaque champ devient multivalue (\"42 42\") et tout eval numerique des dashboards renvoie null.",
+        "conf": {
+          "keep": [
+            "_raw",
+            "_time",
+            "index",
+            "host",
+            "source",
+            "sourcetype"
+          ],
+          "remove": [
+            "*"
+          ]
+        }
+      }
+    ]
+  }
+}
