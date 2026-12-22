@@ -14,10 +14,7 @@ import eu.chauvire.nasphotos.data.AiConfigException
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-/**
- * Analyse IA en arrière-plan : décrit les photos en file avec le fournisseur choisi (ou les envoie au serveur
- * auto-hébergé, puis récupère ses descriptions : un passage de synchro est replanifié tant qu'il en reste en attente).
- */
+/** Analyse IA en arrière-plan : décrit les photos en file avec le fournisseur choisi dans les réglages. */
 class VisionWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
@@ -25,9 +22,6 @@ class VisionWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         if (!vision.available) return Result.success()
         return try {
             vision.sendPending()
-            vision.sync()
-            // serveur auto-hébergé : résultats encore attendus du worker, on repasse plus tard
-            if (vision.config.queued && vision.pendingCount() > 0) schedule(applicationContext, delayMin = 15)
             Result.success()
         } catch (e: AiConfigException) {
             Result.failure() // clé ou modèle à corriger : la file attend les nouveaux réglages

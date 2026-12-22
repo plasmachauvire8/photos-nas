@@ -19,13 +19,7 @@ import eu.chauvire.nasphotos.nas.SynologyClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.text.Normalizer
@@ -57,7 +51,7 @@ data class VisionRow(
 }
 
 const val VISION_TO_SEND = 0   // en file sur le téléphone
-const val VISION_SENT = 1      // sur le serveur auto-hébergé, en attente du worker
+const val VISION_SENT = 1      // ancien état (file sur un serveur) : repassé en erreur au prochain traitement
 const val VISION_DONE = 2
 const val VISION_ERROR = 3
 
@@ -113,8 +107,7 @@ class VisionIndex(rows: List<VisionRow>) {
 /**
  * Envoi des photos à analyser et récupération des résultats. Chaque photo part réduite (≤ 1024 px, JPEG) : l'original
  * ne quitte ni le téléphone ni le NAS.
- * - Fournisseur direct (Gemini, Claude, OpenAI, compatible) : description immédiate, photo par photo.
- * - Serveur auto-hébergé : la photo attend dans la file du serveur, les résultats sont récupérés plus tard ([sync]).
+ * Fournisseur choisi par l'utilisateur (Gemini, Claude, OpenAI, API compatible) : description immédiate, photo par photo.
  */
 class Vision(
     private val context: Context,
@@ -133,8 +126,6 @@ class Vision(
         OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS).build()
     }
     private val ai by lazy { AiClient(http) }
-    private val json = Json { ignoreUnknownKeys = true }
-    private fun base(cfg: AiConfig) = cfg.baseUrl.trimEnd('/') + "/api/vision"
 
     /**
      * Met en file les photos de la sélection (vidéos exclues). Déjà analysées ou en cours : ignorées, sauf si toute
@@ -159,7 +150,7 @@ class Vision(
         return Triple(todo.size, items.size - todo.size, force)
     }
 
-    /** Photos à décrire ou en attente du serveur. */
+    /** Photos en attente de description. */
     suspend fun pendingCount() = dao.pendingCount()
 
     data class SendStats(
@@ -179,7 +170,7 @@ class Vision(
             val started = System.currentTimeMillis()
             var outcome = "ok"
             try {
-                if (!cfg.queued) orphanQueued()
+                orphanQueued()
                 while (true) {
                     val batch = dao.toSend(20)
                     if (batch.isEmpty()) break
@@ -193,7 +184,7 @@ class Vision(
                         } catch (e: Exception) {
                             fail(r, "Image illisible : ${e.message}", stats); continue
                         }
-                        if (cfg.queued) sendToServer(cfg, r, jpeg, stats, t0) else describeNow(cfg, r, jpeg, stats, t0)
+                        describeNow(cfg, r, jpeg, stats, t0)
                     }
                 }
             } catch (e: Exception) {
@@ -208,7 +199,7 @@ class Vision(
             stats
         }
 
-    /** Fournisseur direct : la description arrive dans la réponse. */
+    /** La description arrive dans la réponse du fournisseur. */
     private suspend fun describeNow(cfg: AiConfig, r: VisionRow, jpeg: ByteArray, stats: SendStats, t0: Long) {
         val res = try {
             ai.describe(cfg, jpeg)
@@ -234,37 +225,9 @@ class Vision(
             "duration_ms" to System.currentTimeMillis() - t0)
     }
 
-    /** Serveur auto-hébergé : la photo rejoint la file du serveur, décrite plus tard par son worker. */
-    private suspend fun sendToServer(cfg: AiConfig, r: VisionRow, jpeg: ByteArray, stats: SendStats, t0: Long) {
-        val url = "${base(cfg)}/photos".toHttpUrl().newBuilder()
-            .addQueryParameter("key", r.key).addQueryParameter("name", r.name)
-            .apply { if (r.force) addQueryParameter("force", "true") }.build()
-        val req = Request.Builder().url(url)
-            .header("Authorization", "Bearer ${cfg.apiKey.trim()}")
-            .post(jpeg.toRequestBody("image/jpeg".toMediaType())).build()
-        http.newCall(req).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
-            when {
-                resp.isSuccessful -> {
-                    apply(json.decodeFromString<ApiItem>(body), keepToSend = false)
-                    stats.sent++; stats.bytes += jpeg.size
-                    journal.log("vision_send_ok", "name" to r.name, "bytes" to jpeg.size,
-                        "image_from" to if (r.localUri != null) "téléphone" else "NAS", "force" to r.force,
-                        "duration_ms" to System.currentTimeMillis() - t0)
-                }
-                resp.code == 401 || resp.code == 403 -> throw AiConfigException("Serveur d'analyse : clé refusée (HTTP ${resp.code})")
-                resp.code in listOf(400, 413, 415, 422) -> fail(r, "Refusée par le serveur (${resp.code})", stats, resp.code)
-                else -> {
-                    journal.log("vision_send_error", "name" to r.name, "code" to resp.code, "error" to body.take(300))
-                    throw IOException("Serveur d'analyse : HTTP ${resp.code}")
-                }
-            }
-        }
-    }
-
     /**
-     * Passage d'un serveur auto-hébergé à un fournisseur direct : les photos encore en attente sur l'ancien serveur
-     * n'en reviendront pas ; marquées en échec, « Réessayer les échecs » les renvoie au nouveau fournisseur.
+     * Photos laissées en attente sur un ancien serveur d'analyse (versions précédentes) : elles n'en reviendront pas ;
+     * marquées en échec, « Réessayer les échecs » les renvoie au fournisseur choisi.
      */
     private suspend fun orphanQueued() {
         val sent = dao.inState(VISION_SENT)
@@ -279,16 +242,8 @@ class Vision(
         if (!cfg.enabled) return@withContext "Réglages incomplets"
         val t0 = System.currentTimeMillis()
         runCatching {
-            if (cfg.queued) {
-                val req = Request.Builder().url("${base(cfg)}/status").header("Authorization", "Bearer ${cfg.apiKey.trim()}").build()
-                http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
-                    "Serveur joignable : ${resp.body?.string()?.take(200)}"
-                }
-            } else {
-                val res = ai.describe(cfg, testImage())
-                "OK en ${System.currentTimeMillis() - t0} ms : ${res.categorie} · ${res.description.take(120)}"
-            }
+            val res = ai.describe(cfg, testImage())
+            "OK en ${System.currentTimeMillis() - t0} ms : ${res.categorie} · ${res.description.take(120)}"
         }.getOrElse { "Échec : ${it.message ?: it.javaClass.simpleName}" }.also {
             journal.log("vision_test", "provider" to cfg.provider.name, "model" to cfg.model.ifBlank { null },
                 "ok" to !it.startsWith("Échec"), "duration_ms" to System.currentTimeMillis() - t0)
@@ -334,70 +289,6 @@ class Vision(
         if (last is IOException) throw last
         throw IllegalStateException(last?.message ?: "aucune source (ni téléphone ni NAS)")
     }
-
-    /**
-     * Récupère les résultats arrivés depuis la dernière fois (y compris ceux d'autres téléphones).
-     * Renvoie le nombre de photos nouvellement décrites.
-     */
-    suspend fun sync(): Int = withContext(Dispatchers.IO) {
-        val cfg = config
-        if (!cfg.enabled || !cfg.queued) return@withContext 0
-        val started = System.currentTimeMillis()
-        var received = 0; var done = 0; var errors = 0
-        while (true) {
-            val url = "${base(cfg)}/results".toHttpUrl().newBuilder()
-                .addQueryParameter("since", settings.visionSeq.toString()).addQueryParameter("limit", "1000").build()
-            val req = Request.Builder().url(url).header("Authorization", "Bearer ${cfg.apiKey.trim()}").build()
-            val page = http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw IOException("API d'analyse : HTTP ${resp.code}")
-                json.decodeFromString<ApiPage>(resp.body!!.string())
-            }
-            for (it in page.items) {
-                when (apply(it, keepToSend = true)) { VISION_DONE -> done++; VISION_ERROR -> errors++ }
-            }
-            received += page.items.size
-            page.items.maxOfOrNull { it.seq }?.let { settings.visionSeq = it }
-            if (!page.more) break
-        }
-        if (received > 0) journal.log("vision_sync", "received" to received, "done" to done, "errors" to errors,
-            "duration_ms" to System.currentTimeMillis() - started)
-        done
-    }
-
-    /** Enregistre un état renvoyé par l'API. [keepToSend] : une photo remise en file ici n'est pas écrasée. */
-    private suspend fun apply(it: ApiItem, keepToSend: Boolean): Int {
-        val old = dao.byKeys(listOf(it.key)).firstOrNull()
-        if (keepToSend && old?.state == VISION_TO_SEND) return VISION_TO_SEND
-        val state = when (it.state) { "done" -> VISION_DONE; "error" -> VISION_ERROR; else -> VISION_SENT }
-        val base = old ?: VisionRow(it.key, state, name = it.key.substringBeforeLast('|'))
-        dao.upsert(listOf(base.copy(
-            state = state,
-            description = it.description ?: base.description,
-            categorie = it.categorie ?: base.categorie,
-            tags = if (state == VISION_DONE) it.tags.joinToString(", ") else base.tags,
-            texte = it.texte ?: base.texte,
-            error = it.error,
-            // source inutile une fois sur le serveur
-            localUri = null, nasPath = null, force = false,
-            updatedAt = System.currentTimeMillis(),
-        )))
-        return state
-    }
-
-    @Serializable
-    private data class ApiItem(
-        val key: String,
-        val state: String,
-        val seq: Long = 0,
-        val description: String? = null,
-        val categorie: String? = null,
-        val tags: List<String> = emptyList(),
-        val texte: String? = null,
-        val error: String? = null,
-    )
-
-    @Serializable
-    private data class ApiPage(val items: List<ApiItem>, val more: Boolean = false)
 
     private companion object {
         const val MAX_SIDE = 1024

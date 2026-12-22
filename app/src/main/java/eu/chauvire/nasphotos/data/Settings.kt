@@ -44,8 +44,6 @@ enum class AiProvider(val label: String, val defaultModel: String) {
     OPENAI("OpenAI (ChatGPT)", "gpt-5-mini"),
     /** Toute API compatible OpenAI (/chat/completions) : Ollama, LM Studio, OpenRouter, Mistral… */
     COMPATIBLE("Autre (API compatible OpenAI)", ""),
-    /** File d'analyse sur son propre serveur (api/fastapi) traitée par un worker GPU (tools/vision_worker.py). */
-    SELF_HOSTED("Serveur auto-hébergé (api/fastapi)", ""),
 }
 
 /** Réglages de l'analyse IA : clé chiffrée, modèle et URL saisis par l'utilisateur (aucune valeur imposée). */
@@ -53,16 +51,13 @@ data class AiConfig(
     val provider: AiProvider = AiProvider.NONE,
     val apiKey: String = "",
     val model: String = "",
-    val baseUrl: String = "",   // COMPATIBLE : ex. http://192.168.1.10:11434/v1 ; SELF_HOSTED : ex. https://api.exemple.fr
+    val baseUrl: String = "",   // COMPATIBLE seulement : ex. http://192.168.1.10:11434/v1
 ) {
     val enabled get() = when (provider) {
         AiProvider.NONE -> false
         AiProvider.GEMINI, AiProvider.CLAUDE, AiProvider.OPENAI -> apiKey.isNotBlank() && model.isNotBlank()
         AiProvider.COMPATIBLE -> baseUrl.isNotBlank() && model.isNotBlank() // clé facultative (serveur local)
-        AiProvider.SELF_HOSTED -> baseUrl.isNotBlank() && apiKey.isNotBlank()
     }
-    /** File sur un serveur (résultats récupérés plus tard) plutôt que description immédiate par le fournisseur. */
-    val queued get() = provider == AiProvider.SELF_HOSTED
 }
 
 /**
@@ -169,11 +164,6 @@ class Settings(context: Context) {
     fun saveView(sort: String, group: String, mode: String, cols: Int) = prefs.edit()
         .putString("view_sort", sort).putString("view_group", group).putString("view_mode", mode)
         .putInt("view_cols", cols).apply()
-
-    /** Analyse IA : dernier changement récupéré de l'API (synchro incrémentale). */
-    var visionSeq: Long
-        get() = prefs.getLong("vision_seq", 0)
-        set(v) = prefs.edit().putLong("vision_seq", v).apply()
 
     // --- Analyse IA et journal : propres à l'installation (communs à tous les comptes DSM) ---
 

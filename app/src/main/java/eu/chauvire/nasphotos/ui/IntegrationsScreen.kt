@@ -106,11 +106,11 @@ private fun AiSection(vm: MainViewModel, launch: (suspend () -> Unit) -> Unit) {
             Text(p.label)
         }
     }
-    if (provider == AiProvider.COMPATIBLE || provider == AiProvider.SELF_HOSTED) {
+    if (provider == AiProvider.COMPATIBLE) {
         OutlinedTextField(
             url, { url = it.trim() }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-            label = { Text(if (provider == AiProvider.COMPATIBLE) "URL de l'API (jusqu'à /v1)" else "URL du serveur") },
-            placeholder = { Text(if (provider == AiProvider.COMPATIBLE) "http://192.168.1.10:11434/v1" else "https://api.exemple.fr") },
+            label = { Text("URL de l'API (jusqu'à /v1)") },
+            placeholder = { Text("http://192.168.1.10:11434/v1") },
         )
     }
     if (provider != AiProvider.NONE) {
@@ -120,21 +120,14 @@ private fun AiSection(vm: MainViewModel, launch: (suspend () -> Unit) -> Unit) {
             visualTransformation = PasswordVisualTransformation(),
         )
     }
-    if (provider != AiProvider.NONE && provider != AiProvider.SELF_HOSTED) {
+    if (provider != AiProvider.NONE) {
         OutlinedTextField(
             model, { model = it.trim() }, singleLine = true, modifier = Modifier.fillMaxWidth(),
             label = { Text("Modèle (avec vision)") },
             placeholder = { Text(provider.defaultModel.ifEmpty { "llava, qwen2.5vl…" }) },
         )
     }
-    if (provider == AiProvider.SELF_HOSTED) {
-        Text(
-            "File d'analyse sur votre serveur (dossier api/fastapi du projet), traitée par un worker GPU " +
-                "(tools/vision_worker.py). Clé : celle de l'appli (API_KEY du serveur).",
-            style = MaterialTheme.typography.bodySmall,
-        )
-    }
-    if (provider.let { it == AiProvider.COMPATIBLE || it == AiProvider.SELF_HOSTED } && url.startsWith("http://")) {
+    if (provider == AiProvider.COMPATIBLE && url.startsWith("http://")) {
         Text("Adresse en http : la clé et les photos passent en clair. Réservé au réseau local.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }

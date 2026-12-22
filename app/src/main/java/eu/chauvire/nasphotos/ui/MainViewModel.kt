@@ -228,17 +228,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         })
     }
 
-    /** Récupère les descriptions arrivées (au lancement, à l'actualisation, à l'ouverture de la recherche). */
+    /** Relance le traitement de la file d'analyse s'il en reste (au lancement, à l'actualisation, à la recherche). */
     fun syncVision(manual: Boolean = false) = viewModelScope.launch {
         if (!repo.vision.available) return@launch
-        // fournisseur direct : rien à récupérer, on relance le traitement de la file
-        if (!repo.vision.config.queued) {
-            if (manual) { VisionWorker.schedule(getApplication()); say("Analyse relancée") }
-            return@launch
-        }
-        runCatching { repo.vision.sync() }
-            .onSuccess { n -> if (manual) say(if (n > 0) "$n nouvelle(s) description(s)" else "Pas de nouvelle description pour l'instant") }
-            .onFailure { if (manual) say("Analyse IA : ${it.message}") }
+        if (manual || repo.vision.pendingCount() > 0) VisionWorker.schedule(getApplication())
+        if (manual) say("Analyse relancée")
     }
 
     private var searchLog: Job? = null

@@ -56,17 +56,9 @@ Réglages du NAS › **IA et journal** › Analyse IA des photos :
 | Anthropic Claude | clé d'API Claude Console | `claude-opus-5-5` (ex. `claude-haiku-5-5`, bien moins cher) |
 | OpenAI (ChatGPT) | clé d'API OpenAI | `gpt-5-mini` |
 | Autre (API compatible OpenAI) | URL jusqu'à `/v1`, modèle avec vision, clé si besoin | Ollama, LM Studio, OpenRouter, Mistral… |
-| Serveur auto-hébergé | URL et clé de votre serveur `api/fastapi` | traité par `tools/vision_worker.py` (Ollama) |
 
 « Tester » envoie une petite image générée et affiche la réponse. Les appels sont facturés par le fournisseur
 selon votre offre. Les photos se décrivent ensuite par sélection (✨) ou depuis le menu IA de la galerie.
-
-### Serveur auto-hébergé
-
-`api/fastapi` : petite API FastAPI qui reçoit le journal (`POST /api/journal`) et tient une file d'analyse
-(`/api/vision/...`). `tools/vision_worker.py` vide cette file avec un modèle de vision local (Ollama) ; il peut se
-mettre en pause quand la machine est occupée (voir son en-tête). Configuration par `.env` / `vision_worker.env`,
-jamais dans le dépôt. Voir `splunk/cribl/README.md` pour un exemple complet jusqu'à Splunk.
 
 ## Journal et métriques (facultatif)
 
@@ -79,6 +71,9 @@ Envoi par lots (POST JSON) :
 {"install_id": "uuid aléatoire", "app_version": "0.1.0", "build": "release", "android": "15", "model": "Fabricant Modèle",
  "events": [{"time": "2026-01-01T12:00:00Z", "event": "upload_ok", "size": 123456, "kbps": 8000}]}
 ```
+
+Exemple de récepteur : `api/fastapi` (FastAPI, `POST /api/journal` → fichiers NDJSON), et sa collecte jusqu'à
+Splunk dans `splunk/cribl/README.md`.
 
 Événements : `app_start` (stockage, mémoire, réseau, batterie), `crash` (exception, pile), `screen`, `nas_login*`,
 `nas_scan*`, `local_reload`, `gallery_stats`, `pass_start` / `pass_end` (sauvegarde automatique), `upload_*`,

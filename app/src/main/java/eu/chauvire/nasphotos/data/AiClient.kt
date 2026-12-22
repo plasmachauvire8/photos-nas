@@ -55,7 +55,7 @@ class AiClient(private val http: OkHttpClient) {
             AiProvider.CLAUDE -> claude(cfg, b64)
             AiProvider.OPENAI -> openAi(cfg, b64, "https://api.openai.com/v1", strictSchema = true)
             AiProvider.COMPATIBLE -> openAi(cfg, b64, cfg.baseUrl.trimEnd('/'), strictSchema = false)
-            AiProvider.NONE, AiProvider.SELF_HOSTED -> throw AiConfigException("Fournisseur sans appel direct : ${cfg.provider.label}")
+            AiProvider.NONE -> throw AiConfigException("Analyse IA désactivée")
         }
     }
 
