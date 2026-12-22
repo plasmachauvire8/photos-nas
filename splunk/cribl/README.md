@@ -26,8 +26,8 @@ Par défaut, les noms de fichiers, dossiers et recherches sont remplacés par un
 
 ## Déploiement de l'API
 
-1. Clés dans `api/fastapi/.env` (hors git) : `API_KEY` (celle saisie dans l'appli), `VISION_WORKER_KEY`
-   (worker d'analyse IA, si utilisé), `JOURNAL_FOLDER`, `JOURNAL_RETENTION_DAYS`, `VISION_FOLDER`.
+1. Réglages dans `api/fastapi/.env` (hors git) : `API_KEY` (celle saisie dans l'appli), `JOURNAL_FOLDER`,
+   `JOURNAL_RETENTION_DAYS`.
 2. `pip install -r requirements.txt` puis `uvicorn main:app --host 127.0.0.1 --port 8000`, derrière un reverse proxy
    HTTPS (nginx, Caddy…).
 3. Dans l'appli : URL du webhook `https://<votre-serveur>/api/journal`, en-tête `Authorization`, valeur
@@ -49,8 +49,8 @@ Pipeline :
 
 ## App Splunk
 
-`splunk/photos_nas_analytics` : macro `photos_nas` (index `main` par défaut, à surcharger dans
-`local/macros.conf`) et vue « Analyse IA ».
+`splunk/photos_nas_analytics` : macros `photos_nas` (index `main` par défaut, à surcharger dans
+`local/macros.conf`) et `photos_nas_vision`.
 
 ```
 `photos_nas` event=upload_error | stats count by code, step, error | sort -count

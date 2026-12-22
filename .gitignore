@@ -13,8 +13,7 @@ keystore.properties
 api/fastapi/.env
 api/fastapi/journal/
 api/fastapi/venv/
-api/fastapi/vision/
-# worker GPU du PC : clé du worker
+# anciens fichiers locaux du worker d'analyse (clé, journaux) : jamais dans git
 tools/vision_worker.env
 __pycache__/
 tools/vision_worker.log*

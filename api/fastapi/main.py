@@ -1,4 +1,4 @@
-"""Serveur auto-hébergé facultatif de l'appli Android « Photos NAS » : journal (webhook) et file d'analyse IA.
+"""Récepteur facultatif du journal (webhook) de l'appli Android « Photos NAS ».
 
     appli (Journal.kt) → POST /api/journal → journal/events-AAAA-MM-JJ.ndjson (1 événement = 1 ligne)
       → collecteur de logs de votre choix (ex. Cribl, Splunk Universal Forwarder, Vector, Filebeat)
@@ -6,10 +6,7 @@
 L'API ne fait que valider et écrire : un collecteur en panne ne bloque ni l'appli ni l'API, les fichiers
 s'accumulent et il rattrape. Fichiers de plus de JOURNAL_RETENTION_DAYS jours supprimés (déjà collectés).
 
-Description des photos par IA : voir vision.py (routes /api/vision/...).
-
-Environnement (.env à côté de main.py, ou variables d'environnement) : API_KEY, JOURNAL_FOLDER, JOURNAL_RETENTION_DAYS, VISION_FOLDER,
-VISION_WORKER_KEY.
+Environnement (.env à côté de main.py, ou variables d'environnement) : API_KEY, JOURNAL_FOLDER, JOURNAL_RETENTION_DAYS.
 """
 import hmac
 import json
@@ -27,10 +24,7 @@ from pydantic import BaseModel, Field
 
 load_dotenv(Path(".") / ".env")
 
-import vision  # noqa: E402  (lit VISION_FOLDER, posé par le .env)
-
 API_KEY = os.getenv("API_KEY", "")
-VISION_WORKER_KEY = os.getenv("VISION_WORKER_KEY", "")
 JOURNAL_FOLDER = Path(os.getenv("JOURNAL_FOLDER", "./journal"))
 RETENTION_DAYS = int(os.getenv("JOURNAL_RETENTION_DAYS", "14"))
 
@@ -137,29 +131,11 @@ def write(records: List[Dict[str, Any]], received: datetime):
             f.write(data)
 
 
-app.include_router(vision.router)
-
-
-def vision_event(event: str, **fields):
-    """Événements de la file d'analyse IA : même fichier que le journal de l'appli, origin=api.
-    (pas « source » : ce nom est une métadonnée Splunk, le chemin du fichier lu par Cribl)"""
-    received = now()
-    record = {"time": iso(received), "received_at": iso(received), "event": event, "origin": "api",
-              "install_id": "api"}
-    for k, v in list(fields.items())[:MAX_FIELDS]:
-        record.setdefault(clean_key(k), clean_value(v))
-    write([record], received)
-
-
-vision.emit = vision_event
-
-
 @app.middleware("http")
 async def check_api_key(request: Request, call_next):
     if request.url.path == "/api/health":
         return await call_next(request)
-    # worker GPU : sa propre clé (celle de l'appli, extractible de l'APK, n'y donne pas accès)
-    key = VISION_WORKER_KEY if request.url.path.startswith("/api/vision/worker/") else API_KEY
+    key = API_KEY
     auth = request.headers.get("Authorization") or ""
     if not key or not hmac.compare_digest(auth.encode(), f"Bearer {key}".encode()):
         return JSONResponse({"detail": "Non autorisé"}, status_code=401)
