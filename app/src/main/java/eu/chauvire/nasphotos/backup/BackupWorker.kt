@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -19,7 +20,9 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.WorkRequest
 import androidx.work.WorkerParameters
+import androidx.work.await
 import androidx.work.workDataOf
 import eu.chauvire.nasphotos.App
 import eu.chauvire.nasphotos.R
@@ -67,12 +70,13 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val generation = repo.cancelGeneration
         val journal = repo.journal
         val started = System.currentTimeMillis()
-        val trigger = when {
+        val attempt = inputData.getInt(KEY_ATTEMPT, 0) // 0 : premier essai, puis nouveaux essais après échec
+        val trigger = inputData.getString(KEY_ORIGIN) ?: when {
             !auto -> "manuel"
             BackupScheduler.TAG_TRIGGER in tags -> "nouvelle_photo"
             else -> "periodique"
         }
-        journal.log("pass_start", "trigger" to trigger, "attempt" to runAttemptCount, "auto_enabled" to backup.enabled,
+        journal.log("pass_start", "trigger" to trigger, "attempt" to attempt + runAttemptCount, "auto_enabled" to backup.enabled,
             "wifi_only" to backup.wifiOnly, "charging_only" to backup.chargingOnly, "videos" to backup.videos,
             "standby_bucket" to applicationContext.getSystemService(android.app.usage.UsageStatsManager::class.java)?.appStandbyBucket,
             *journal.deviceState())
@@ -84,6 +88,10 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 "sent" to p.sent, "already_there" to p.alreadyThere, "failed" to p.failed, "bytes" to p.bytes,
                 "duration_ms" to System.currentTimeMillis() - started, "nas_url" to repo.client.activeUrlKind,
             )
+        }
+        suspend fun retryLater(): Result {
+            BackupScheduler.retryLater(applicationContext, if (auto) backup else null, attempt + 1, trigger, BackupScheduler.TAG_RETRY in tags)
+            return Result.success() // ce passage est terminé, le nouvel essai est une tâche à part
         }
         // un passage déjà en cours (périodique, nouvelle photo, manuel) : on attend qu'il finisse
         if (repo.passLock.isLocked) journal.log("pass_wait", "trigger" to trigger)
@@ -112,11 +120,11 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             if (e is RepeatedFailureException || e.code in setOf(105, 407, 415, 416)) {
                 notifyProblem(settings.lastBackupMessage); Result.success()
             }
-            else Result.retry()
+            else retryLater()
         } catch (e: IOException) {
             settings.lastBackupMessage = "Réseau : ${e.message}"
             end("network_error", "${e.javaClass.simpleName}: ${e.message}")
-            Result.retry()
+            retryLater()
         } catch (e: kotlinx.coroutines.CancellationException) {
             end("cancelled", "worker arrêté par Android (stop reason ${if (android.os.Build.VERSION.SDK_INT >= 31) stopReason else "?"})")
             throw e
@@ -163,6 +171,8 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 
     companion object {
         const val KEY_AUTO = "auto"
+        const val KEY_ATTEMPT = "attempt"
+        const val KEY_ORIGIN = "origin"
         private const val CHANNEL = "backup"
         private const val NOTIF_PROGRESS = 42
         private const val NOTIF_PROBLEM = 43
@@ -182,16 +192,55 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     }
 }
 
-/** Planification : envoi immédiat, réaction aux nouvelles photos, passage périodique de rattrapage. */
+/** Délai avant le nouvel essai n° [attempt] (1 = après le premier échec) : 30 s, doublé à chaque échec, 5 min au plus. */
+internal fun retryDelaySeconds(attempt: Int): Long = (30L shl (attempt - 1).coerceIn(0, 4)).coerceAtMost(300)
+
+/** Planification : envoi immédiat, réaction aux nouvelles photos, passage périodique de rattrapage, nouveaux essais. */
 object BackupScheduler {
     private const val NOW = "upload-now"
     private const val PERIODIC = "backup-periodic"
     private const val TRIGGER = "backup-new-media"
+    private const val RETRY = "backup-retry"
     const val TAG_TRIGGER = "trigger"
+    const val TAG_RETRY = "retry"
 
     private fun constraints(b: BackupSettings?) = Constraints.Builder()
         .setRequiredNetworkType(if (b?.wifiOnly == true) NetworkType.UNMETERED else NetworkType.CONNECTED)
         .setRequiresCharging(b?.chargingOnly == true)
+        .build()
+
+    /**
+     * Passage coupé par Android (réseau perdu, durée limite) : WorkManager le relance lui-même, avec par défaut un
+     * délai doublé à chaque coupure. Ici, 10 s de plus par coupure.
+     */
+    private fun <B : WorkRequest.Builder<B, *>> B.shortBackoff(): B =
+        setBackoffCriteria(BackoffPolicy.LINEAR, WorkRequest.MIN_BACKOFF_MILLIS, TimeUnit.MILLISECONDS)
+
+    /**
+     * Passage en échec (réseau, NAS) : nouvel essai après [retryDelaySeconds]. Programmé ici plutôt que par
+     * Result.retry(), dont WorkManager double le délai jusqu'à 5 h sans plafond réglable.
+     * [b] : réglages de la sauvegarde automatique, null pour un envoi manuel. [fromRetry] : l'échec est celui d'un nouvel essai.
+     */
+    suspend fun retryLater(context: Context, b: BackupSettings?, attempt: Int, origin: String, fromRetry: Boolean) {
+        val req = retry(b, attempt, origin)
+        val wm = WorkManager.getInstance(context)
+        when {
+            // même file que l'envoi manuel : « Lancer maintenant » remplace l'essai en attente
+            b == null -> wm.enqueueUniqueWork(NOW, ExistingWorkPolicy.APPEND_OR_REPLACE, req)
+            fromRetry -> wm.enqueueUniqueWork(RETRY, ExistingWorkPolicy.APPEND_OR_REPLACE, req)
+            // périodique ou nouvelle photo : un essai déjà en attente suffit
+            else -> wm.enqueueUniqueWork(RETRY, ExistingWorkPolicy.KEEP, req)
+        }.await()
+    }
+
+    private fun retry(b: BackupSettings?, attempt: Int, origin: String) = OneTimeWorkRequestBuilder<BackupWorker>()
+        .setConstraints(constraints(b))
+        .shortBackoff()
+        .setInitialDelay(retryDelaySeconds(attempt), TimeUnit.SECONDS)
+        .setInputData(workDataOf(
+            BackupWorker.KEY_AUTO to (b != null), BackupWorker.KEY_ATTEMPT to attempt, BackupWorker.KEY_ORIGIN to origin,
+        ))
+        .addTag(TAG_RETRY)
         .build()
 
     /**
@@ -202,6 +251,7 @@ object BackupScheduler {
         val wm = WorkManager.getInstance(context)
         val req = OneTimeWorkRequestBuilder<BackupWorker>()
             .setConstraints(constraints(null))
+            .shortBackoff()
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setInputData(workDataOf(BackupWorker.KEY_AUTO to false))
             .build()
@@ -219,7 +269,7 @@ object BackupScheduler {
     fun ensure(context: Context, b: BackupSettings) {
         val wm = WorkManager.getInstance(context)
         if (!b.enabled) {
-            wm.cancelUniqueWork(PERIODIC); wm.cancelUniqueWork(TRIGGER); return
+            cancelAuto(wm); return
         }
         wm.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, periodic(b))
         wm.enqueueUniqueWork(TRIGGER, ExistingWorkPolicy.KEEP, trigger(b))
@@ -229,14 +279,25 @@ object BackupScheduler {
     fun apply(context: Context, b: BackupSettings) {
         val wm = WorkManager.getInstance(context)
         if (!b.enabled) {
-            wm.cancelUniqueWork(PERIODIC); wm.cancelUniqueWork(TRIGGER); return
+            cancelAuto(wm); return
         }
         wm.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, periodic(b))
         watchNewMedia(context, b, replace = true)
+        // nouvel essai en attente : remplacé, sinon il garderait les anciennes contraintes (Wi-Fi, charge)
+        val infos = wm.getWorkInfosForUniqueWork(RETRY)
+        infos.addListener({
+            val waiting = runCatching { infos.get() }.getOrNull().orEmpty().any { !it.state.isFinished }
+            if (waiting) wm.enqueueUniqueWork(RETRY, ExistingWorkPolicy.REPLACE, retry(b, 1, "periodique"))
+        }, Runnable::run)
+    }
+
+    private fun cancelAuto(wm: WorkManager) {
+        for (name in listOf(PERIODIC, TRIGGER, RETRY)) wm.cancelUniqueWork(name)
     }
 
     private fun periodic(b: BackupSettings) = PeriodicWorkRequestBuilder<BackupWorker>(1, TimeUnit.HOURS)
         .setConstraints(constraints(b))
+        .shortBackoff()
         .setInputData(workDataOf(BackupWorker.KEY_AUTO to true))
         .build()
 
@@ -258,6 +319,7 @@ object BackupScheduler {
             .build()
         return OneTimeWorkRequestBuilder<BackupWorker>()
             .setConstraints(c)
+            .shortBackoff()
             .setInputData(workDataOf(BackupWorker.KEY_AUTO to true))
             .addTag(TAG_TRIGGER)
             .build()
