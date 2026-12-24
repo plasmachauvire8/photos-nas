@@ -22,6 +22,7 @@ import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody
 import okio.BufferedSink
+import java.io.FileNotFoundException
 import java.io.InputStream
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -43,6 +44,8 @@ class OtpRequiredException(message: String) : NasException(message, 403)
 class NasUnreachableException(message: String) : NasException(message)
 /** Même erreur sur plusieurs photos de suite : le NAS refuse tout, inutile de continuer le passage. */
 class RepeatedFailureException(message: String, code: Int?) : NasException(message, code)
+/** Le fichier du téléphone pose problème (illisible, modifié pendant l'envoi) : ni le réseau ni le NAS n'y sont pour rien. */
+class LocalFileException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 data class NasEntry(
     val path: String,
@@ -541,20 +544,31 @@ class UploadBody(
 
     override fun writeTo(sink: BufferedSink) {
         sink.write(head)
-        open().use { input ->
+        reading { open() }.use { input ->
             val buf = ByteArray(256 * 1024)
             var sent = 0L
             while (sent < size) {
-                val n = input.read(buf, 0, minOf(buf.size.toLong(), size - sent).toInt())
+                val n = reading { input.read(buf, 0, minOf(buf.size.toLong(), size - sent).toInt()) }
                 if (n < 0) break
                 sink.write(buf, 0, n)
                 sent += n
                 onProgress(sent)
             }
             // taille annoncée fausse (fichier modifié depuis l'indexation) : on coupe plutôt que d'envoyer un corps faux
-            if (sent != size || input.read() >= 0) throw IOException("Taille du fichier modifiée pendant l'envoi ($sent / $size octets)")
+            if (sent != size || reading { input.read() } >= 0) {
+                throw LocalFileException("Taille du fichier modifiée pendant l'envoi ($sent / $size octets)")
+            }
         }
         sink.write(tail)
+    }
+
+    /** Erreur de lecture du fichier local, à ne pas confondre avec une coupure réseau (fichier absent : laissé tel quel). */
+    private inline fun <T> reading(block: () -> T): T = try {
+        block()
+    } catch (e: FileNotFoundException) {
+        throw e
+    } catch (e: IOException) {
+        throw LocalFileException("Lecture impossible sur le téléphone : ${e.message}", e)
     }
 
     private companion object {

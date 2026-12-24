@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.IntentSender
 import android.net.Uri
 import android.provider.MediaStore
+import eu.chauvire.nasphotos.nas.LocalFileException
 import eu.chauvire.nasphotos.nas.NasException
 import eu.chauvire.nasphotos.nas.NasUnreachableException
 import eu.chauvire.nasphotos.nas.OtpRequiredException
@@ -267,6 +268,7 @@ class Repository(
      * taille compte comme déjà sauvegardé, sinon la photo est envoyée sous un nouveau nom (« IMG (1).jpg »).
      * Chaque envoi est vérifié (taille relue sur le NAS). Lève une IOException si le réseau / la session manque :
      * les tâches restent en file pour le prochain passage. Un échec n'est retenté qu'au passage suivant.
+     * Un fichier illisible ou modifié pendant l'envoi est mis en échec sans bloquer les suivants.
      * [generation] : valeur de [cancelGeneration] au début du passage (s'arrête si « Tout annuler » entre-temps).
      */
     /** Bilan du dernier passage (journal) : envoyées, déjà présentes, échecs. */
@@ -306,7 +308,9 @@ class Repository(
                 if (System.currentTimeMillis() - lastFlush > JOURNAL_FLUSH_MS) {
                     runCatching { journal.flush() }; lastFlush = System.currentTimeMillis()
                 }
-                val t = next() ?: break
+                val queued = next() ?: break
+                // photo modifiée depuis sa mise en file (retouche, capture recadrée) : la taille notée ne vaut plus
+                val t = currentSize(queued.uri)?.let { queued.copy(size = it) } ?: queued
                 val remaining = dao.pendingCount() + retries.size
                 dao.upsertTask(t.copy(state = TASK_RUNNING))
                 if (cancelled()) { dao.deleteTask(t.localId); break }
@@ -320,6 +324,7 @@ class Repository(
                     "auto" to t.auto, "attempt" to t.attempts + 1, "remaining" to remaining, "step" to step,
                     "duration_ms" to System.currentTimeMillis() - started,
                 ) + more
+                if (t.size != queued.size) journal.log("upload_size_changed", *ctx("queued_size" to queued.size))
                 try {
                     val existing = dao.filesIn(BACKUP_COLLECTION, dest)
                     val same = existing.firstOrNull { it.name.equals(t.name, ignoreCase = true) }
@@ -394,9 +399,11 @@ class Repository(
                     // « Tout annuler » pendant l'envoi : la tâche a été retirée, ne pas la remettre
                     if (cancelled()) { journal.log("upload_cancelled", *ctx()); dao.deleteTask(t.localId); break }
                     val permanent = e is NasException && e.code in SynologyClient.PERMANENT_ERRORS
-                    if (e is NasException && e !is NasUnreachableException && e !is OtpRequiredException) lastPass.failed++
+                    if (e is LocalFileException || e is NasException && e !is NasUnreachableException && e !is OtpRequiredException) {
+                        lastPass.failed++
+                    }
                     journal.log(
-                        if (e is NasException) "upload_error" else "upload_network_error",
+                        if (e is NasException || e is LocalFileException) "upload_error" else "upload_network_error",
                         *ctx("code" to (e as? NasException)?.code, "error" to e.message,
                             "exception" to e.javaClass.simpleName, "cause" to e.cause?.let { "${it.javaClass.simpleName}: ${it.message}" },
                             "permanent" to permanent, "nas_url" to client.activeUrlKind,
@@ -424,6 +431,9 @@ class Repository(
                                 }
                             }
                         }
+                        // propre à ce fichier : on passe au suivant (sinon, premier de la file, il la bloque pour toujours)
+                        is LocalFileException ->
+                            dao.upsertTask(t.copy(state = TASK_FAILED, attempts = t.attempts + 1, error = e.message))
                         else -> { dao.upsertTask(t.copy(state = TASK_PENDING)); throw e } // réseau : prochain passage
                     }
                 }
@@ -433,6 +443,11 @@ class Repository(
         }
         sent
     }
+
+    /** Taille réelle du fichier, lue sur le fichier lui-même (null si inconnue, vide ou absent : l'envoi tranchera). */
+    private fun currentSize(uri: String): Long? = runCatching {
+        context.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.use { it.statSize }
+    }.getOrNull()?.takeIf { it > 0 }
 
     // ------------------------------------------------------------ restauration sur le téléphone
 
