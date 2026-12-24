@@ -43,4 +43,14 @@ class LayoutTest {
         assertEquals("IMG.jpg", Layout.uniqueName("IMG.jpg", setOf("autre.jpg")))
         assertEquals("IMG (2).jpg", Layout.uniqueName("IMG.jpg", setOf("img.JPG", "IMG (1).jpg")))
     }
+
+    @Test fun nomDOrigine() {
+        for (name in listOf("IMG.jpg", "a.b.png", "sans extension", "IMG (1).jpg")) {
+            assertEquals(name, Layout.originalName(Layout.uniqueName(name, setOf(name))))
+        }
+        assertEquals("IMG.jpg", Layout.originalName("IMG (12).jpg"))
+        for (name in listOf("IMG.jpg", "IMG(1).jpg", "IMG ().jpg", "IMG (été).jpg", "IMG (1)a.jpg", " (1).jpg")) {
+            assertEquals(null, Layout.originalName(name))
+        }
+    }
 }

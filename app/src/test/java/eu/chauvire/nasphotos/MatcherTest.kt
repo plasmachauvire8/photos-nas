@@ -49,6 +49,31 @@ class MatcherTest {
         assertTrue(items.all { it.status == Status.BACKED_UP })
     }
 
+    /** Photo retouchée après sauvegarde : sa nouvelle version, envoyée en « (1) », ne doit plus jamais repartir. */
+    @Test fun copieRenommeeReconnue() {
+        val old = nas("IMG_1.jpg", 90)
+        val items = Matcher.merge(listOf(local(1, "IMG_1.jpg", 100)), listOf(old, nas("IMG_1 (1).JPG", 100)), emptyMap())
+        val phone = items.single { it.local != null }
+        assertEquals(Status.BACKED_UP, phone.status)
+        assertEquals("/home/Drive/Photos/IMG_1 (1).JPG", phone.nas!!.path) // c'est cette copie qui est revérifiée avant suppression
+        assertEquals(old.path, items.single { it.local == null }.nas!!.path) // l'ancienne version reste visible
+        // retouchée encore une fois : à envoyer
+        val again = Matcher.merge(listOf(local(1, "IMG_1.jpg", 110)), listOf(old, nas("IMG_1 (1).jpg", 100)), emptyMap())
+        assertEquals(Status.NOT_BACKED_UP, again.single { it.local != null }.status)
+    }
+
+    /** « a (1).jpg » du téléphone et « a.jpg » du téléphone sont deux photos : une copie de l'une ne vaut pas pour l'autre. */
+    @Test fun copieDUneAutrePhotoNonAttribuee() {
+        val locals = listOf(local(1, "a.jpg", 10), local(2, "a (1).jpg", 10))
+        val files = listOf(nas("a (1).jpg", 10))
+        val status = Matcher.merge(locals, files, emptyMap()).associate { it.name to it.status }
+        assertEquals(mapOf("a.jpg" to Status.NOT_BACKED_UP, "a (1).jpg" to Status.BACKED_UP), status)
+        val keys = locals.map { Matcher.key(it.name, it.size) }.toSet()
+        assertNull(Matcher.copyOf("a.jpg", 10, files, keys))
+        assertEquals("a (1).jpg", Matcher.copyOf("a.jpg", 10, files, emptySet())?.name)
+        assertEquals("a.jpg", Matcher.copyOf("a.jpg", 10, files + nas("a.jpg", 10), emptySet())?.name) // même nom d'abord
+    }
+
     @Test fun collectionRattacheLaCopieLocale() {
         val items = Matcher.collectionItems(
             listOf(local(1, "a.jpg", 10, date = 5L)), listOf(nas("a.jpg", 10, "/photo/Famille"), nas("b.jpg", 20, "/photo/Famille")),

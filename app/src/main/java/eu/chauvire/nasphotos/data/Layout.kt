@@ -68,4 +68,15 @@ object Layout {
         while ("$base ($i)$ext".lowercase() in lower) i++
         return "$base ($i)$ext"
     }
+
+    /** Inverse de [uniqueName] : « IMG (1).jpg » → « IMG.jpg » ; null si le nom ne porte pas ce numéro. */
+    fun originalName(name: String): String? {
+        val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+        val base = name.substring(0, dot)
+        if (!base.endsWith(')')) return null
+        val open = base.lastIndexOf(" (").takeIf { it > 0 } ?: return null
+        val number = base.substring(open + 2, base.length - 1)
+        if (number.isEmpty() || !number.all { it in '0'..'9' }) return null
+        return base.substring(0, open) + name.substring(dot)
+    }
 }

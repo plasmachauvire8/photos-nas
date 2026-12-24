@@ -297,7 +297,7 @@ private fun DetailsDialog(g: GalleryItem, all: List<GalleryItem>, v: VisionRow?,
                 if (g.status == Status.NOT_BACKED_UP) {
                     Text(
                         "Règle : une photo est sauvegardée si le dossier de sauvegarde du NAS contient un fichier de même nom " +
-                            "et de même taille à l'octet près.",
+                            "(ou numéroté, ex. « IMG (1).jpg ») et de même taille à l'octet près.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

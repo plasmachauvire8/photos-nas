@@ -43,16 +43,36 @@ object Matcher {
     /**
      * Une photo locale est « sauvegardée » si le dossier de sauvegarde contient un fichier de même nom (casse ignorée)
      * et de même taille à l'octet près : Synology Drive envoie l'original sans le modifier.
+     * Une copie envoyée sous un autre nom (voir [renamedCopies]) compte aussi.
      */
     fun key(name: String, size: Long) = "${name.lowercase()}|$size"
 
+    /**
+     * Copies envoyées sous un nom numéroté (« IMG (1).jpg ») parce que « IMG.jpg » était pris par une autre version,
+     * rangées sous la clé de la photo d'origine. Sans elles, la photo serait renvoyée à chaque passage : « (2) », « (3) »…
+     * Un fichier qui correspond exactement à une photo du téléphone ([localKeys]) est la copie de celle-là, pas d'une autre.
+     */
+    private fun renamedCopies(nas: List<NasFile>, localKeys: Set<String>): Map<String, List<NasFile>> =
+        nas.mapNotNull { n ->
+            val original = Layout.originalName(n.name) ?: return@mapNotNull null
+            if (key(n.name, n.size) in localKeys) null else key(original, n.size) to n
+        }.groupBy({ it.first }, { it.second })
+
+    /** Copie de la photo [name] parmi les fichiers [nas] : même nom de préférence, sinon nom numéroté. */
+    fun copyOf(name: String, size: Long, nas: List<NasFile>, localKeys: Set<String>): NasFile? {
+        val k = key(name, size)
+        return nas.firstOrNull { key(it.name, it.size) == k } ?: renamedCopies(nas, localKeys)[k]?.first()
+    }
+
     fun merge(locals: List<LocalItem>, nas: List<NasFile>, metas: Map<String, LocalMeta>): List<GalleryItem> {
         val nasByKey = nas.groupBy { key(it.name, it.size) }
+        val renamed = renamedCopies(nas, locals.mapTo(HashSet()) { key(it.name, it.size) })
         val matched = HashSet<String>()
         val out = ArrayList<GalleryItem>(locals.size + nas.size)
         for (l in locals) {
-            val n = nasByKey[key(l.name, l.size)]?.first()
-            if (n != null) nasByKey[key(l.name, l.size)]!!.forEach { matched += it.path }
+            val copies = key(l.name, l.size).let { k -> nasByKey[k] ?: renamed[k] }
+            val n = copies?.first()
+            copies?.forEach { matched += it.path }
             out += GalleryItem(
                 key = "L${l.id}", name = l.name, size = l.size, dateTaken = l.dateTaken, mime = l.mime,
                 durationMs = l.durationMs, local = l, nas = n,

@@ -265,7 +265,8 @@ class Repository(
 
     /**
      * Envoie la file, dans le rangement appris. Rien n'est écrasé sur le NAS : un fichier du même nom et de même
-     * taille compte comme déjà sauvegardé, sinon la photo est envoyée sous un nouveau nom (« IMG (1).jpg »).
+     * taille compte comme déjà sauvegardé, sinon la photo est envoyée sous un nouveau nom (« IMG (1).jpg »), une seule
+     * fois : cette copie est reconnue aux passages suivants.
      * Chaque envoi est vérifié (taille relue sur le NAS). Lève une IOException si le réseau / la session manque :
      * les tâches restent en file pour le prochain passage. Un échec n'est retenté qu'au passage suivant.
      * Un fichier illisible ou modifié pendant l'envoi est mis en échec sans bloquer les suivants.
@@ -281,6 +282,7 @@ class Repository(
         lastPass.sent = 0; lastPass.alreadyThere = 0; lastPass.failed = 0; lastPass.bytes = 0
         val all = items(BACKUP_COLLECTION).first() ?: run { reloadLocal(); items(BACKUP_COLLECTION).first() }.orEmpty()
         val learned = Layout.learn(all)
+        val localKeys = all.mapNotNullTo(HashSet()) { g -> g.local?.let { Matcher.key(it.name, it.size) } }
         if (!client.config.uploads) throw NasException("Compte en consultation seule : envoi désactivé")
         val root = client.config.backupFolder.trimEnd('/')
         if (root.isEmpty()) throw NasException("Dossier de sauvegarde non configuré")
@@ -327,8 +329,7 @@ class Repository(
                 if (t.size != queued.size) journal.log("upload_size_changed", *ctx("queued_size" to queued.size))
                 try {
                     val existing = dao.filesIn(BACKUP_COLLECTION, dest)
-                    val same = existing.firstOrNull { it.name.equals(t.name, ignoreCase = true) }
-                    if (same != null && same.size == t.size) {
+                    if (Matcher.copyOf(t.name, t.size, existing, localKeys) != null) {
                         journal.log("upload_skip", *ctx("reason" to "déjà dans l'index"))
                         lastPass.alreadyThere++
                         dao.deleteTask(t.localId); continue
