@@ -1,5 +1,27 @@
-# Serveur auto-hébergé facultatif de Photos NAS (journal + file d'analyse IA) : uvicorn main:app
-fastapi
-uvicorn[standard]
-pydantic>=2
-python-dotenv
+# API du journal de Photos NAS (serveur facultatif) : uvicorn main:app. Python 3.11 au minimum.
+# Versions validées ensemble le 2026-12-26 (Python 3.13, Debian trixie) : les monter en bloc, puis relancer les tests.
+
+# dépendances directes
+fastapi==0.168.5
+uvicorn[standard]==0.58.0
+pydantic==2.14.4
+python-dotenv==1.2.5
+
+# dépendances indirectes, figées pour que deux installations donnent le même venv
+starlette==1.11.2
+pydantic_core==2.50.5
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+colorama==0.4.6 ; sys_platform == "win32"
+h11==0.16.0
+httptools==0.9.0
+idna==3.22
+opentelemetry-api==1.46.2
+PyYAML==6.0.5
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+uvloop==0.24.0 ; sys_platform != "win32"
+watchfiles==1.3.0
+websockets==17.4
